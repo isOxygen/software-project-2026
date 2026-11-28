@@ -1366,23 +1366,146 @@ The purpose of supervisor feedback is to validate the direction and suggest scop
 
 # Phase 2 — Initial Technical Specification Proposal
 
-> **Reserved for Phase 2.**
+**Project:** Study-material-grounded Exercise Generation and Practice Application  
+**Student:** Mohammadhossein Zare (DJSAMS) · **Supervisor:** Sári Dávid  
+**Status:** Selected technical direction for Semester 1; implementation and integration tests remain for Semester 2.
 
-The technical phase will define and justify topics such as:
+This proposal describes how the application is planned to be built. Phase 1 above remains the authoritative description of its functional requirements. See also the [technical presentation](04-presentation-2.md).
 
-- frontend/backend technologies;
-- persistence/database design;
-- file/object storage;
-- retrieval and source-grounding implementation;
-- memory implementation;
-- context-window and compaction strategy;
-- optional lightweight semantic classification/routing;
-- model/provider abstraction and switching;
-- skill/MCP/tool integration;
-- revision/versioning mechanisms;
-- authentication/security;
-- deployment architecture;
-- evaluation instrumentation;
-- fallback and failure-handling strategies.
+## 1. What DeepSeek Harness actually provides
 
-No technical choice in this section is considered decided yet.
+**DeepSeek Harness (dsh) is an agent runtime, not an AI model.** Its architecture is based on **Cordis**, which composes replaceable plugins into a running application. A named **profile** selects plugin bundles and configuration when the application starts.
+
+The available components include:
+
+| Harness component | Existing responsibility | Reuse in this project |
+| --- | --- | --- |
+| **Cordis plugin foundation** | Loads and composes services, plugins and configuration | Add our study-specific Host and browser Client plugins without rewriting the runtime. |
+| **Agent Loop and model adapters** | Runs AI turns, model requests and tool execution | Use configurable AI providers for tutoring and question drafting. |
+| **Session log and persistence** | Stores conversation events and supports session history/recovery | Reuse Harness conversation records; reference their IDs from the study domain instead of duplicating conversations into a second database. |
+| **Tool registry and policy** | Registers tools and controls their execution | Expose limited study actions such as reading source references or proposing validated question edits. |
+| **Web Host** | Node.js process with web server, browser routes, connection/authentication and streaming | Use the existing local web server instead of creating a second standalone server without evidence of need. |
+| **Web Client** | React-based, browser-side Cordis plugins, UI Slots, client models and typed Host communications | Develop a study-oriented frontend in the existing Web Client plugin architecture. |
+| **Storage Domain** | Schema-validated application records with configurable JSON or SQLite storage backends | Define a dedicated study domain for learning objects, avoiding another database service for the initial prototype. |
+
+**Locally running example (official distribution):**
+
+~~~sh
+npx @deepseek-ai/dsh web
+~~~
+
+This boots the Web profile and normally serves the built-in interface at **http://127.0.0.1:3080**. It runs on the user's computer, not on a hosted website. Web profiles are composed from bundled plugins; optional plugins and UI composition are configured through profiles/patches.
+
+DeepSeek Harness is still marked **developer preview** in its repository. A plugin mechanism is documented, but the final replacement or extension of the complete default interface must be **validated against one pinned version**, not asserted as already tested.
+
+## 2. Proposed local application architecture
+
+**Architecture decision:** Extend the **existing Harness Web Host and Web Client** with the thesis application's frontend and study-domain backend. **Do not create a separate Next.js server or generic second API server as the default architecture.** If a necessary capability cannot be connected using published plugin/UI/Remote interfaces, consider a small local adapter after a focused integration test.
+
+~~~mermaid
+flowchart TB
+  D[Desktop browser] --> UI[Custom Study UI<br/>React + TypeScript + Beautiful UI]
+  P[Optional phone browser<br/>trusted local Wi-Fi] --> UI
+  UI <-->|Harness client / Remote APIs| ST[Study services<br/>Host-side Cordis plugins]
+  UI <-->|Harness session / stream APIs| H[DeepSeek Harness Host<br/>Agent Loop + tools + sessions]
+  ST <--> SD[(Harness Storage Domain<br/>Study records on SQLite)]
+  ST <--> F[(Local study files)]
+  ST -->|Controlled AI tool requests| H
+  H <--> M[User-selected model provider<br/>local or configured remote]
+~~~
+
+- **The computer is the host:** Harness process, study services, its local Storage Domain/SQLite backend, and original study files are local.
+- **The application is web-based:** the user accesses a responsive browser UI. A phone **only views the same computer-hosted application**, not an independently installed/synchronized mobile application.
+- **No application registration or login** is introduced for the single-user product. **This does not mean disabling Harness's built-in connection protection:** the standard Web interface uses a launch token and signed cookie for its API and streams. Keep these protections, especially when optional trusted-LAN access is enabled.
+- **No cloud service is required for the application state.** AI inference is offline only when a supported local model is selected; a configured hosted model API needs network access.
+
+## 3. Frontend: what, where and why
+
+**Choice:** **React + TypeScript** for our custom study interface, with **Beautiful UI** used as the visual-component source where compatible.
+
+**Where it runs:** In the Harness **browser Web Client**, using its Client plugin system and React **Slots**/rendering layers. Existing client models and typed Remote APIs connect to the Host. The integration test will establish whether replacing the default root layout or composing a study-specific UI inside the existing shell is the cleaner implementation.
+
+**Responsibilities:** Study workspace/navigation, session and chat interface, source library, question-set and Question Bank views, practice and attempt-history screens, and mobile-responsive layout. UI components present state and invoke services; they do **not** own canonical grading or database rules.
+
+**Why:** React already belongs to the Harness Web Client architecture, so React/TypeScript integrates with its existing system rather than requiring another frontend framework. A study-specific interface is needed because general-purpose agent chat does not expose the structured study workflow cleanly. Beautiful UI supplies visual components without dictating backend architecture. Test theme, accessibility, licensing and narrow-screen behavior before selecting exact components.
+
+**Not selected as a requirement:** Next.js or an independently hosted frontend. Neither is required by the current local, bundled Web profile; add one only if a verified capability gap makes it necessary.
+
+## 4. Backend: what, where and why
+
+**Choice:** **Host-side study-domain Cordis plugin/services**, written in TypeScript, inside the existing local Harness process. Harness already supplies the Host, sessions, model adapters, tools, Web server and Client communication.
+
+**Our backend owns** the new functionality which the runtime does not automatically provide:
+
+- Workspaces, uploaded document metadata and source-version relationships.
+- Question/answer schema validation, learner edits, approvals and revisions.
+- Named question sets, optional Question Bank references and duplicate checks.
+- Deterministic MCQ scoring; criteria-based short-answer feedback with source references.
+- Attempts/history and source-change impact flags.
+- Study-unit/category/difficulty selection and constrained exercise assembly.
+- Typed service interfaces for frontend and permission-checked tool calls for AI agents.
+
+**Communication:** Prefer the existing **Typert Remote / API Gateway** mechanism exposed by the Harness Web Host; application services publish intentional operations to the browser, rather than inventing a second public REST/GraphQL API. The precise third-party package generation and Client registration path will be established during the integration spike. AI suggestions pass through domain validation before becoming stored data.
+
+**Why:** A separate generic Node/FastAPI server would duplicate lifecycle, transport and session infrastructure without delivering thesis value. A Host plugin keeps ownership clear: **Harness operates the AI; our study services enforce the learning application's data and rules.** A separate process is a contingency, not the baseline.
+
+## 5. Storage and persistence: what and why
+
+**Revised decision: Reuse and extend the existing DeepSeek Harness Storage system, rather than requiring PostgreSQL.** The existing Harness Web/base profile already mounts its **storage hub**, a **JSON backend**, and a schema-validated **Storage Domain**. Harness also ships a **SQLite storage backend**, which can be mounted alongside JSON and selected per domain. This means we can create a **dedicated study data domain** without replacing the runtime's own storage.
+
+**Proposed division of responsibility:**
+
+| Data type | Planned storage |
+| --- | --- |
+| Questions, answers, source links, revisions, bank selection, named sets, attempts and feedback | **Study Storage Domain**, routed to Harness's existing **SQLite backend** |
+| Original uploaded learning materials | **Local filesystem**, with references held in the study domain |
+| AI conversations, sessions and message history | **Harness Session Persistence** (separate, existing session mechanism) |
+| Unchanged Harness workspace and other application records | Continue using their **existing JSON-routed domains**, unless a specific reason to migrate them arises |
+
+**Why this choice:** One local process and a bundled, file-based database fit a single-user prototype; individual question/attempt updates suit the SQLite backend's record-per-row representation. The Domain layer provides typed, schema-validated records, ordered durable writes and change events. It avoids setting up an independent PostgreSQL service and keeps study-domain code inside a Harness Host plugin.
+
+**How to extend, without forking Harness:** In a version-pinned profile/patch, mount **@deepseek-ai/dsh-storage-sqlite** at a **persistent local file path**, retain the current JSON backend for other domains, and route the newly declared **study** domain to **sqlite**. The study plugin owns its **defineDomain** schemas, stable IDs and domain operations through **ctx.storageDomain**. The exact profile patch and startup must be tested with the chosen release; do not assume SQLite is the default (JSON is the shipped base route). Never use an in-memory database for persistent study records.
+
+**Important limits, and design response:** The Storage Domain interface is **key-value**, even when the underlying medium is SQLite. It has **no cross-table transactions, secondary indexes or general relational SQL query interface**; its change notifications are in-process, and incompatible data-value migrations need application-level care. For the first version, keep logically inseparable facts (a question, its answer key, selected status and source/revision metadata) within a single validated record, use stable IDs for relationships, append attempts as separate immutable records, and build small derived views in the application. Validate every reference and write ordering; define backup/export, version upgrades, and restart/recovery tests. Never present multiple record writes as an atomic transaction when the interface cannot guarantee one.
+
+**Decision gate:** If controlled Semester-2 tests show that question/set/source dependencies require true multi-record atomic transactions, efficient indexed joins, or a large volume of queries not handled adequately by Storage Domain, compare a **dedicated relational SQLite layer** with **PostgreSQL** and migrate behind the study-service boundary. PostgreSQL becomes justified only if demonstrated functional/operational requirements warrant the separate server. **Do not expand or fork the Harness storage core prematurely.**
+
+The study data stays on the local host; browser and optional trusted-LAN clients access it only through approved Host services. Harness's built-in browser connection protections remain enabled.
+
+## 6. Example end-to-end technical request
+
+**Question-generation flow:**
+
+1. Student imports text material in the **React browser UI**.
+2. A **Host-side study service** saves the original file locally and its source/version metadata through the **study Storage Domain**.
+3. The student requests questions. The study service selects the appropriate source content; **DeepSeek Harness** runs the AI request through its configured model adapter.
+4. The returned question is treated as a **draft**. Our study service validates the format, source reference and answer before storing a revision through the **study Storage Domain (SQLite backend)**.
+5. The **browser UI** presents the draft for correction, selection and practice. Previous attempts remain linked to the relevant question revision.
+
+This is the boundary between runtime functionality we reuse and thesis-specific behavior we implement.
+
+## 7. Semester-2 implementation and evaluation
+
+**Initial implementation boundary:** One user, one subject, text/text-extractable materials, AI tutoring, MCQ and short-answer questions, named sets, practice attempts/history, optional learner-selected Question Bank. Larger Global Coordinator features, broad multimodal ingestion, rich mind maps and extensive provider integrations can be staged later.
+
+**Technical proof points:**
+1. **Harness extension spike:** Verify custom browser plugin/Slots, Host plugin service, typed Client-to-Host method, one streamed AI response, a permitted study tool, reconnect/resume and a pinned release.
+2. **Local foundation:** Mount the existing Harness SQLite storage backend for the dedicated study domain; verify persistent file paths, schema/version handling, backup/export, restart recovery, and original-file/source-version storage.
+3. **Study implementation:** Build the source-linked question, validation, precise-edit, grading, attempt, bank and constrained-selection operations.
+4. **Required comparisons:** (a) full-document versus relevant-retrieved-context question generation (correctness, traceability, correction effort, latency/cost), and (b) random versus constraint-based exercise assembly (topic/difficulty coverage, repetition, feasibility and reproducibility).
+5. **Quality checks:** Manually assessed short-answer outputs, source-update impact and save/reopen correctness, plus desktop/narrow-screen UI.
+
+**Status boundary:** We selected the architecture based on current Harness documentation and existing code boundaries. We have **not** completed plugin compatibility, study-domain SQLite integration, storage-limit measurements, performance tests or the application itself. These are the Semester-2 proof and implementation tasks.
+
+## Primary technical evidence
+
+- [DeepSeek Harness README: startup, preview status](https://github.com/deepseek-ai/deepseek-harness/blob/master/README.md)
+- [Architecture: Cordis, profiles, bundles, Agent Loop](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md)
+- [Web Client: React, client plugins, Host communication](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web-client.md)
+- [Slots: how client plugins register UI components](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/slots.md)
+- [API Gateway: Host service methods to browser Client](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/api-gateway.md)
+- [Web App: localhost defaults and connection protection](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/web-app/README.md)
+- [Harness storage family: existing JSON/SQLite and Domain facilities](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/storage/README.md)
+- [Storage Domain API, schema validation and current limitations](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/storage/storage-domain/README.md)
+- [SQLite storage backend and its operational limits](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/storage/storage-sqlite/README.md)
+- [Shipped base composition: JSON is the initial Storage Domain backend](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/base/cordis.patch.yml)
